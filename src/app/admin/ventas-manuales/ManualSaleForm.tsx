@@ -47,6 +47,10 @@ export default function ManualSaleForm({
   const [splitMode, setSplitMode] = useState(false);
   const [splits, setSplits] = useState<{ destinationId: string; amount: string }[]>([]);
 
+  // Consumo propio: se lo queda Fada o Bauti (sin precio ni movimiento de dinero)
+  const [internalUse, setInternalUse] = useState(false);
+  const [internalUser, setInternalUser] = useState<"Fada" | "Bauti" | null>(null);
+
   // ── Búsqueda filtrada ──────────────────────────────────────────────────────
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -83,9 +87,8 @@ export default function ManualSaleForm({
     selectedProduct !== null &&
     selectedVariant !== null &&
     qty > 0 &&
-    price > 0 &&
     qty <= (selectedVariant?.stock ?? 0) &&
-    paymentValid;
+    (internalUse ? internalUser !== null : price > 0 && paymentValid);
 
   // ── Handlers ───────────────────────────────────────────────────────────────
   const selectProduct = (p: ProductOption) => {
@@ -118,6 +121,8 @@ export default function ManualSaleForm({
     setDestinationId(null);
     setSplitMode(false);
     setSplits([]);
+    setInternalUse(false);
+    setInternalUser(null);
   };
 
   const toggleSplit = () => {
@@ -176,26 +181,43 @@ export default function ManualSaleForm({
   const handleSubmit = async () => {
     if (!selectedProduct || !selectedVariant) return;
 
+    // Si el precio coincide con el costo, se etiqueta la venta para poder filtrarla después
+    const isAtCost = !internalUse && costArs !== null && price === Math.round(costArs);
+    const finalNotes =
+      [isAtCost ? "Al costo" : "", notes.trim()].filter(Boolean).join(" · ") ||
+      undefined;
+
     setLoading(true);
     try {
       const res = await fetch("/api/admin/manual-sale", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          variant_id: selectedVariant.id,
-          product_name: `${selectedProduct.brand} ${selectedProduct.name}`,
-          size_ml: selectedVariant.size_ml,
-          quantity: qty,
-          unit_price: price,
-          customer_name: customerName.trim() || undefined,
-          notes: notes.trim() || undefined,
-          payments: splitMode
-            ? splits.map((s) => ({
-                destination_id: s.destinationId,
-                amount: parseFloat(s.amount),
-              }))
-            : [{ destination_id: destinationId, amount: total }],
-        }),
+        body: JSON.stringify(
+          internalUse
+            ? {
+                variant_id: selectedVariant.id,
+                product_name: `${selectedProduct.brand} ${selectedProduct.name}`,
+                size_ml: selectedVariant.size_ml,
+                quantity: qty,
+                internal_use_by: internalUser,
+                notes: notes.trim() || undefined,
+              }
+            : {
+                variant_id: selectedVariant.id,
+                product_name: `${selectedProduct.brand} ${selectedProduct.name}`,
+                size_ml: selectedVariant.size_ml,
+                quantity: qty,
+                unit_price: price,
+                customer_name: customerName.trim() || undefined,
+                notes: finalNotes,
+                payments: splitMode
+                  ? splits.map((s) => ({
+                      destination_id: s.destinationId,
+                      amount: parseFloat(s.amount),
+                    }))
+                  : [{ destination_id: destinationId, amount: total }],
+              }
+        ),
       });
 
       const data = await res.json();
@@ -392,6 +414,57 @@ export default function ManualSaleForm({
             </h2>
           </div>
 
+          <div>
+            <label className={labelClass}>Tipo</label>
+            <div className="flex flex-wrap gap-2">
+              {[
+                { value: false, label: "Venta" },
+                { value: true, label: "Consumo propio" },
+              ].map((o) => (
+                <button
+                  key={o.label}
+                  type="button"
+                  onClick={() => {
+                    setInternalUse(o.value);
+                    if (!o.value) setInternalUser(null);
+                  }}
+                  className={`px-3 py-1.5 border font-sans text-xs transition-all duration-150 ${
+                    internalUse === o.value
+                      ? "border-gold bg-gold/10 text-gold"
+                      : "border-gold/20 text-cream-muted hover:border-gold/40 hover:text-cream"
+                  }`}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {internalUse && (
+            <div>
+              <label className={labelClass}>Se lo queda</label>
+              <div className="flex flex-wrap gap-2">
+                {(["Fada", "Bauti"] as const).map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setInternalUser(n)}
+                    className={`px-4 py-2 border font-sans text-xs transition-all duration-150 ${
+                      internalUser === n
+                        ? "border-gold bg-gold/10 text-gold"
+                        : "border-gold/20 text-cream-muted hover:border-gold/40 hover:text-cream"
+                    }`}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+              <p className="font-sans text-[10px] text-cream-dim mt-2">
+                Descuenta stock y registra el costo, pero no entra plata a ninguna cuenta.
+              </p>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className={labelClass}>Cantidad</label>
@@ -411,6 +484,7 @@ export default function ManualSaleForm({
               )}
             </div>
 
+            {!internalUse && (
             <div>
               <label className={labelClass}>Precio unitario (ARS)</label>
               <input
@@ -430,9 +504,28 @@ export default function ManualSaleForm({
                   ? `Costo: ${formatPrice(costArs)}`
                   : "Costo: sin datos"}
               </p>
+              <button
+                type="button"
+                onClick={() => costArs !== null && setUnitPrice(Math.round(costArs).toString())}
+                disabled={costArs === null}
+                title={
+                  costArs === null
+                    ? "No hay costo disponible para esta variante"
+                    : "Usar el costo como precio unitario"
+                }
+                className={`mt-2 px-3 py-1.5 border font-sans text-xs transition-all duration-150 disabled:opacity-40 disabled:cursor-not-allowed ${
+                  costArs !== null && price === Math.round(costArs)
+                    ? "border-gold bg-gold/10 text-gold"
+                    : "border-gold/20 text-cream-muted hover:border-gold/40 hover:text-cream"
+                }`}
+              >
+                Venta al costo
+              </button>
             </div>
+            )}
           </div>
 
+          {!internalUse && (
           <div>
             <label className={labelClass}>Cliente (opcional)</label>
             <input
@@ -443,6 +536,7 @@ export default function ManualSaleForm({
               className={inputClass}
             />
           </div>
+          )}
 
           <div>
             <label className={labelClass}>Notas (opcional)</label>
@@ -471,6 +565,7 @@ export default function ManualSaleForm({
             />
           </div>
 
+          {!internalUse && (
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className={labelClass + " mb-0"}>Destino del dinero</label>
@@ -619,9 +714,10 @@ export default function ManualSaleForm({
               )}
             </div>
           </div>
+          )}
 
           {/* Resumen */}
-          {qty > 0 && price > 0 && qty <= selectedVariant.stock && (
+          {!internalUse && qty > 0 && price > 0 && qty <= selectedVariant.stock && (
             <div className="border-t border-gold/10 pt-4 flex items-center justify-between">
               <div>
                 <p className="font-sans text-[10px] text-cream-dim uppercase tracking-widest">
@@ -642,7 +738,11 @@ export default function ManualSaleForm({
             disabled={!canSubmit || loading}
             className="w-full bg-gold text-obsidian font-sans text-xs tracking-widest uppercase px-6 py-3.5 hover:bg-gold-light transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            {loading ? "Registrando..." : "Confirmar venta"}
+            {loading
+              ? "Registrando..."
+              : internalUse
+                ? "Registrar consumo propio"
+                : "Confirmar venta"}
           </button>
         </div>
       )}
