@@ -16,7 +16,8 @@ export default async function AdminOrdersPage({
     .select("*, items:order_items(*)")
     .order("created_at", { ascending: false });
 
-  if (status) query = query.eq("payment_status", status);
+  if (status === "consumo") query = query.ilike("notes", "Consumo propio%");
+  else if (status) query = query.eq("payment_status", status);
 
   const { data: orders } = await query.limit(100);
 
@@ -37,6 +38,7 @@ export default async function AdminOrdersPage({
           { value: "approved", label: "Aprobadas" },
           { value: "in_process", label: "En proceso" },
           { value: "rejected", label: "Rechazadas" },
+          { value: "consumo", label: "Consumo propio" },
         ].map((f) => (
           <Link
             key={f.value}
